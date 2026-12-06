@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/market">
+        <file>icons/app.svg</file>
+        <file>icons/store.svg</file>
+        <file>icons/fastgh.svg</file>
+    </qresource>
+</RCC>
