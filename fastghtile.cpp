@@ -121,7 +121,7 @@ bool FastGhTilePage::showInShell() {
     auto *widgetManager = PClass->widgetManager();
     if (!urlScheme || !widgetManager)
         return false;
-    const QString scheme = urlScheme->instanceScheme();
+    const QString scheme = urlScheme->preferredScheme();
     if (scheme.isEmpty())
         return false;
 

@@ -34,9 +34,11 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
-#include <QDir>
+#include <QDialogButtonBox>
 #include <QEvent>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -47,12 +49,11 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPalette>
-#include <QPointer>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QStyle>
 #include <QUrl>
-#include <QUuid>
 #include <QVBoxLayout>
 
 namespace {
@@ -171,10 +172,39 @@ MarketPage::MarketPage(const QString &dataDir, const QString &configDir,
 
     m_refresh = new QPushButton(QStringLiteral("刷新"), this);
     m_refresh->setObjectName(QStringLiteral("marketRefresh"));
-    m_refresh->setToolTip(QStringLiteral("忽略缓存，重新拉取市场索引"));
+    m_refresh->setToolTip(QStringLiteral("手动获取市场索引（本地模式重新读取本地文件）"));
     m_refresh->setCursor(Qt::PointingHandCursor);
     toolbar->addWidget(m_refresh, 0);
     root->addLayout(toolbar);
+
+    auto *jsonToolbar = new QHBoxLayout;
+    jsonToolbar->setSpacing(10);
+    m_visit = new QPushButton(QStringLiteral("访问"), this);
+    m_visit->setObjectName(QStringLiteral("marketRefresh"));
+    m_visit->setToolTip(QStringLiteral("在浏览器中打开当前索引 JSON 的 API 访问网址"));
+    m_visit->setCursor(Qt::PointingHandCursor);
+    jsonToolbar->addWidget(m_visit, 0);
+
+    m_import = new QPushButton(QStringLiteral("导入 JSON"), this);
+    m_import->setObjectName(QStringLiteral("marketRefresh"));
+    m_import->setToolTip(
+        QStringLiteral("导入 JSON 文件到本地索引并切换到本地模式"));
+    m_import->setCursor(Qt::PointingHandCursor);
+    jsonToolbar->addWidget(m_import, 0);
+
+    m_export = new QPushButton(QStringLiteral("导出 JSON"), this);
+    m_export->setObjectName(QStringLiteral("marketRefresh"));
+    m_export->setToolTip(QStringLiteral("将本地索引文件另存为 JSON"));
+    m_export->setCursor(Qt::PointingHandCursor);
+    jsonToolbar->addWidget(m_export, 0);
+
+    m_edit = new QPushButton(QStringLiteral("编辑 JSON"), this);
+    m_edit->setObjectName(QStringLiteral("marketRefresh"));
+    m_edit->setToolTip(QStringLiteral("直接编辑本地索引 JSON 内容"));
+    m_edit->setCursor(Qt::PointingHandCursor);
+    jsonToolbar->addWidget(m_edit, 0);
+    jsonToolbar->addStretch();
+    root->addLayout(jsonToolbar);
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("marketStatus"));
@@ -198,6 +228,14 @@ MarketPage::MarketPage(const QString &dataDir, const QString &configDir,
     });
     connect(m_source, &QPushButton::clicked, this,
             [this]() { editSource(); });
+    connect(m_visit, &QPushButton::clicked, this,
+            [this]() { openSource(); });
+    connect(m_import, &QPushButton::clicked, this,
+            [this]() { importLocalJson(); });
+    connect(m_export, &QPushButton::clicked, this,
+            [this]() { exportLocalJson(); });
+    connect(m_edit, &QPushButton::clicked, this,
+            [this]() { editLocalJson(); });
     connect(m_list, &QListWidget::itemDoubleClicked, this,
             [this](QListWidgetItem *item) {
                 if (item)
@@ -206,7 +244,7 @@ MarketPage::MarketPage(const QString &dataDir, const QString &configDir,
             });
 
     applyThemeStyle();
-    setStatus(QStringLiteral("首次进入本页时才拉取索引，平时不产生网络请求。"));
+    setStatus(QStringLiteral("索引不会自动拉取，点击“刷新”手动获取。"));
 }
 
 MarketPage::~MarketPage() { delete m_store; }
@@ -227,31 +265,42 @@ void MarketPage::ensureLoaded() {
     if (m_loaded)
         return;
     m_loaded = true;
+    // 首次显示只读取本地数据，绝不自动发起网络请求。
+    reloadFromSource();
+}
 
-    // 本地文件模式优先：离线开发/本地测试不访问网络。
+void MarketPage::reloadFromSource() {
+    cancelFetch();
+    m_index = MarketIndex();
+    clearRows();
+    updateSubtitle();
     if (m_store->usesLocalFile()) {
         loadLocalIndex();
         return;
     }
+    renderCachedIndex();
+}
 
-    // 有缓存先渲染，保证秒开；缓存过期后再静默刷新。
+void MarketPage::renderCachedIndex() {
     const QByteArray cached = m_store->cachedIndex();
-    if (!cached.isEmpty()) {
-        QString error;
-        const MarketIndex index = MarketStore::parseIndex(cached, &error);
-        if (error.isEmpty() && !index.tools.isEmpty()) {
-            m_index = index;
-            renderIndex();
-        }
-    }
-
-    if (!m_index.tools.isEmpty() && m_store->cacheFresh()) {
-        setStatus(QStringLiteral("使用缓存 · %1 个工具 · 生成于 %2")
-                      .arg(m_index.tools.size())
-                      .arg(displayTime(m_index.generatedAt)));
+    if (cached.isEmpty()) {
+        setStatus(QStringLiteral(
+            "尚无缓存索引，请点击“刷新”从网络获取，或在“仓库源”中切换为本地索引。"));
         return;
     }
-    startFetch();
+    QString error;
+    const MarketIndex index = MarketStore::parseIndex(cached, &error);
+    if (!error.isEmpty() || index.tools.isEmpty()) {
+        setStatus(QStringLiteral("缓存索引无效：%1，请点击“刷新”重新获取。")
+                      .arg(error.isEmpty() ? QStringLiteral("没有工具") : error),
+                  true);
+        return;
+    }
+    m_index = index;
+    renderIndex();
+    setStatus(QStringLiteral("使用缓存 · %1 个工具 · 生成于 %2 · 点击“刷新”可更新")
+                  .arg(m_index.tools.size())
+                  .arg(displayTime(m_index.generatedAt)));
 }
 
 void MarketPage::cancelFetch() {
@@ -269,9 +318,9 @@ void MarketPage::updateSubtitle() {
     if (m_store->usesLocalFile()) {
         m_subtitle->setText(
             m_index.topic.isEmpty()
-                ? QStringLiteral("本地文件 · %1").arg(m_store->localFile())
-                : QStringLiteral("本地文件 · topic: %1 · %2")
-                      .arg(m_index.topic, m_store->localFile()));
+                ? QStringLiteral("本地索引 · %1").arg(m_store->localIndexPath())
+                : QStringLiteral("本地索引 · topic: %1 · %2")
+                      .arg(m_index.topic, m_store->localIndexPath()));
         return;
     }
     m_subtitle->setText(QStringLiteral("来自 GitHub topic: class-toolkit · %1")
@@ -279,16 +328,24 @@ void MarketPage::updateSubtitle() {
 }
 
 void MarketPage::loadLocalIndex() {
-    const QString path = m_store->localFile();
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        setStatus(QStringLiteral("无法读取本地索引：%1").arg(path), true);
+    const QString path = m_store->localIndexPath();
+    const QByteArray data = m_store->localIndex();
+    if (data.isEmpty() && !QFileInfo::exists(path)) {
+        clearRows();
+        m_index = MarketIndex();
+        updateSubtitle();
+        setStatus(QStringLiteral("尚未导入本地索引文件：%1，请点击“导入 JSON”或“编辑 JSON”。")
+                      .arg(path),
+                  true);
         return;
     }
 
     QString error;
-    const MarketIndex index = MarketStore::parseIndex(file.readAll(), &error);
+    const MarketIndex index = MarketStore::parseIndex(data, &error);
     if (!error.isEmpty() || index.tools.isEmpty()) {
+        clearRows();
+        m_index = MarketIndex();
+        updateSubtitle();
         setStatus(QStringLiteral("本地索引无效：%1")
                       .arg(error.isEmpty() ? QStringLiteral("没有工具") : error),
                   true);
@@ -298,7 +355,7 @@ void MarketPage::loadLocalIndex() {
     m_index = index;
     renderIndex();
     updateSubtitle();
-    setStatus(QStringLiteral("本地文件 · %1 个工具 · %2")
+    setStatus(QStringLiteral("本地索引 · %1 个工具 · %2")
                   .arg(index.tools.size())
                   .arg(path));
 }
@@ -315,7 +372,6 @@ void MarketPage::startFetch() {
         return;
     m_candidateIndex = 0;
     m_fetching = true;
-    m_fallbackTried = false;
     if (!m_network)
         m_network = new QNetworkAccessManager(this);
     setStatus(QStringLiteral("正在获取市场索引…"));
@@ -329,7 +385,6 @@ void MarketPage::requestCandidate() {
     QNetworkRequest request(m_candidates.at(m_candidateIndex));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(15000);
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       QStringLiteral("ClassroomToolsMarket/1.0"));
 
@@ -372,7 +427,7 @@ void MarketPage::finishFetch(QNetworkReply *reply) {
         reason = QStringLiteral("响应为空");
     }
 
-    // 主地址失败时回退到备用 CDN，全部失败再交给 qfastgh 下载接口。
+    // 主地址失败时回退到备用 CDN。
     if (m_candidateIndex + 1 < m_candidates.size()) {
         ++m_candidateIndex;
         requestCandidate();
@@ -380,70 +435,7 @@ void MarketPage::finishFetch(QNetworkReply *reply) {
     }
 
     m_fetching = false;
-    if (!m_fallbackTried) {
-        m_fallbackTried = true;
-        tryFastGhFallback(reason);
-        return;
-    }
     setStatus(QStringLiteral("获取失败：%1").arg(reason), true);
-}
-
-void MarketPage::tryFastGhFallback(const QString &reason) {
-    const QString url = m_candidates.isEmpty()
-                            ? QString()
-                            : m_candidates.last().toString();
-    if (url.isEmpty()) {
-        setStatus(QStringLiteral("获取失败：%1").arg(reason), true);
-        return;
-    }
-
-    const QString path =
-        QDir(QDir::tempPath())
-            .filePath(QStringLiteral("ctmarket_%1.json")
-                          .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-    QPointer<MarketPage> self(this);
-    setStatus(QStringLiteral("常规地址失败，正在通过 qfastgh 下载索引…"));
-
-    const bool started = FastGhTilePage::downloadUrl(
-        url, path, QStringLiteral("index.json"),
-        [self, path](bool ok, const QString &, const QString &error) {
-            QFile file(path);
-            QByteArray data;
-            if (file.open(QIODevice::ReadOnly))
-                data = file.readAll();
-            file.close();
-            QFile::remove(path);
-            if (!self)
-                return;
-            if (ok && !data.isEmpty())
-                self->applyDownloadedIndex(data);
-            else
-                self->setStatus(
-                    QStringLiteral("qfastgh 下载索引失败：%1")
-                        .arg(error.isEmpty() ? QStringLiteral("未知错误") : error),
-                    true);
-        });
-
-    if (!started)
-        setStatus(QStringLiteral("获取失败：%1（未找到 qfastgh 插件）").arg(reason),
-                  true);
-}
-
-void MarketPage::applyDownloadedIndex(const QByteArray &data) {
-    QString error;
-    const MarketIndex index = MarketStore::parseIndex(data, &error);
-    if (!error.isEmpty() || index.tools.isEmpty()) {
-        setStatus(QStringLiteral("qfastgh 已下载索引，但内容无效：%1")
-                      .arg(error.isEmpty() ? QStringLiteral("没有工具") : error),
-                  true);
-        return;
-    }
-    m_store->saveIndex(data);
-    m_index = index;
-    renderIndex();
-    setStatus(QStringLiteral("已通过 qfastgh 获取 · %1 个工具 · 生成于 %2")
-                  .arg(index.tools.size())
-                  .arg(displayTime(index.generatedAt)));
 }
 
 void MarketPage::editSource() {
@@ -470,6 +462,9 @@ void MarketPage::editSource() {
     connect(widget, &QDialog::accepted, &dialog, &QDialog::accept);
     connect(widget, &QDialog::rejected, &dialog, &QDialog::reject);
 
+    const QString oldOwner = m_store->owner();
+    const QString oldRepo = m_store->repo();
+    const QString oldBranch = m_store->branch();
     if (dialog.exec() != QDialog::Accepted)
         return;
 
@@ -477,12 +472,145 @@ void MarketPage::editSource() {
     if (PPlugin && PPlugin->isActiveMainWidget())
         we::config::WCoreSettings::syncToHost(m_store->config());
 
-    m_store->clearCache();
-    m_index = MarketIndex();
-    clearRows();
-    updateSubtitle();
     m_loaded = true;
-    startFetch();
+    // 无论是否切换来源都不自动联网：本地模式立即读取本地索引，网络模式只
+    // 渲染已有缓存，用户点击“刷新”按钮时才真正发起请求。
+    reloadFromSource();
+    const bool sourceChanged = m_store->owner() != oldOwner ||
+                               m_store->repo() != oldRepo ||
+                               m_store->branch() != oldBranch;
+    if (sourceChanged && !m_store->usesLocalFile())
+        setStatus(QStringLiteral("索引仓库已更新，点击“刷新”获取最新索引。"));
+}
+
+void MarketPage::openSource() {
+    QDesktopServices::openUrl(QUrl(m_store->sourceUrl()));
+}
+
+void MarketPage::importLocalJson() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("导入市场索引 JSON"), QString(),
+        QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        setStatus(QStringLiteral("无法读取所选文件：%1").arg(path), true);
+        return;
+    }
+    const QByteArray data = file.readAll();
+    file.close();
+
+    QString error;
+    const MarketIndex index = MarketStore::parseIndex(data, &error);
+    if (!error.isEmpty() || index.tools.isEmpty()) {
+        setStatus(QStringLiteral("导入失败：%1")
+                      .arg(error.isEmpty() ? QStringLiteral("没有工具") : error),
+                  true);
+        return;
+    }
+    if (!m_store->saveLocalIndex(data)) {
+        setStatus(QStringLiteral("无法写入本地索引：%1")
+                      .arg(m_store->localIndexPath()),
+                  true);
+        return;
+    }
+
+    m_store->setUseLocalFile(true);
+    m_loaded = true;
+    cancelFetch();
+    m_index = index;
+    renderIndex();
+    updateSubtitle();
+    setStatus(QStringLiteral("已导入本地索引 · %1 个工具 · %2")
+                  .arg(index.tools.size())
+                  .arg(m_store->localIndexPath()));
+}
+
+void MarketPage::exportLocalJson() {
+    const QByteArray data = m_store->localIndex();
+    if (data.isEmpty()) {
+        setStatus(QStringLiteral("本地索引文件不存在或为空：%1")
+                      .arg(m_store->localIndexPath()),
+                  true);
+        return;
+    }
+    QString target = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出市场索引 JSON"),
+        QStringLiteral("local_market.json"),
+        QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+    if (target.isEmpty())
+        return;
+    if (QFileInfo(target).suffix().isEmpty())
+        target += QStringLiteral(".json");
+
+    QFile file(target);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setStatus(QStringLiteral("无法写入导出文件：%1").arg(target), true);
+        return;
+    }
+    const bool ok = file.write(data) == data.size();
+    file.close();
+    if (!ok) {
+        setStatus(QStringLiteral("导出失败：%1").arg(target), true);
+        return;
+    }
+    setStatus(QStringLiteral("已导出本地索引到：%1").arg(target));
+}
+
+void MarketPage::editLocalJson() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("编辑本地索引 JSON"));
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *editor = new QPlainTextEdit(&dialog);
+    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    const QByteArray existing = m_store->localIndex();
+    editor->setPlainText(
+        existing.isEmpty() ? QStringLiteral("{\n  \"tools\": []\n}")
+                           : QString::fromUtf8(existing));
+    layout->addWidget(editor, 1);
+
+    auto *errorLabel = new QLabel(&dialog);
+    errorLabel->setStyleSheet(QStringLiteral("color:#D14B4B;"));
+    errorLabel->setWordWrap(true);
+    layout->addWidget(errorLabel);
+
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    QByteArray pending;
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        const QByteArray data = editor->toPlainText().toUtf8();
+        QString error;
+        const MarketIndex index = MarketStore::parseIndex(data, &error);
+        if (!error.isEmpty() || index.tools.isEmpty()) {
+            errorLabel->setText(
+                QStringLiteral("JSON 无效：%1")
+                    .arg(error.isEmpty() ? QStringLiteral("没有工具") : error));
+            return;
+        }
+        pending = data;
+        dialog.accept();
+    });
+    dialog.resize(640, 480);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (!m_store->saveLocalIndex(pending)) {
+        setStatus(QStringLiteral("无法写入本地索引：%1")
+                      .arg(m_store->localIndexPath()),
+                  true);
+        return;
+    }
+    if (m_store->usesLocalFile()) {
+        loadLocalIndex();
+    } else {
+        setStatus(QStringLiteral("已保存本地索引：%1")
+                      .arg(m_store->localIndexPath()));
+    }
 }
 
 void MarketPage::renderIndex() {

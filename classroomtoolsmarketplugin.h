@@ -3,7 +3,7 @@
  * @brief ClassroomToolsMarket 插件入口。
  *
  * 向 Suite 外壳注册「工具市场」页面，并通过页面服务的 sidebar 元数据把它
- * 贡献到主界面侧边栏。页面本身惰性拉取 CTMarket 索引，插件加载时不联网。
+ * 贡献到主界面侧边栏。市场索引仅在用户手动刷新时拉取，插件加载时不联网。
  *
  * @author ClassToolsLab
  *

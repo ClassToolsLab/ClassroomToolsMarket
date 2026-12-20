@@ -41,26 +41,17 @@
 namespace {
 
 const QString kSettingsFile = QStringLiteral("settings.json");
-// 旧版手写配置，仅用于迁移。
-const QString kLegacyConfigFile = QStringLiteral("market.json");
 const QString kCacheFile = QStringLiteral("market_index.json");
+const QString kLocalIndexFile = QStringLiteral("local_market.json");
 
 const QString kOwnerKey = QStringLiteral("owner");
 const QString kRepoKey = QStringLiteral("repo");
 const QString kBranchKey = QStringLiteral("branch");
-const QString kLocalFileKey = QStringLiteral("localFile");
-const QString kCacheMinutesKey = QStringLiteral("cacheMinutes");
+const QString kUseLocalFileKey = QStringLiteral("useLocalFile");
 
 const QString kDefaultOwner = QStringLiteral("ClassToolsLab");
 const QString kDefaultRepo = QStringLiteral("CTMarket-Index");
 const QString kDefaultBranch = QStringLiteral("CTMarket-Index");
-constexpr int kDefaultCacheMinutes = 360;
-
-QString readString(const QJsonObject &obj, const QString &key,
-                   const QString &fallback = QString()) {
-    const QString value = obj.value(key).toString().trimmed();
-    return value.isEmpty() ? fallback : value;
-}
 
 } // namespace
 
@@ -78,7 +69,6 @@ MarketStore::MarketStore(const QString &dataDir, const QString &configDir)
     m_config = new we::config::WConfig;
     m_config->initialize(m_configDir.filePath(kSettingsFile), m_template);
 
-    migrateLegacySettings();
     // 首次运行尚无 settings.json：按模板默认值落盘一次，避免每次启动都读失败。
     if (!QFileInfo::exists(m_configDir.filePath(kSettingsFile)))
         m_config->save();
@@ -93,6 +83,13 @@ void MarketStore::buildTemplate() {
     using namespace we::config;
 
     m_template = new WConfigTemplate;
+    m_template->addBool(
+        QString(), kUseLocalFileKey,
+        WConfigItemInfo()
+            .defaultValue(false)
+            .displayName(QStringLiteral("使用本地索引文件"))
+            .description(QStringLiteral(
+                "勾选后使用插件数据目录中的 local_market.json，不发起网络请求；可在工具栏导入、导出或编辑该文件")));
     m_template->addString(
         QString(), kOwnerKey,
         WConfigItemInfo().defaultValue(kDefaultOwner)
@@ -105,19 +102,6 @@ void MarketStore::buildTemplate() {
         QString(), kBranchKey,
         WConfigItemInfo().defaultValue(kDefaultBranch)
             .displayName(QStringLiteral("数据分支")));
-    // 复用 WECore 内置的浏览控件（file 为 WConfigPathEditor 的文件模式）。
-    m_template->addCustom(
-        QString(), kLocalFileKey,
-        WConfigItemInfo()
-            .defaultValue(QString())
-            .defaultItem(QStringLiteral("file"))
-            .displayName(QStringLiteral("本地索引文件"))
-            .description(QStringLiteral("留空则使用远程仓库")));
-    m_template->addInt(
-        QString(), kCacheMinutesKey,
-        WConfigItemInfo().defaultValue(kDefaultCacheMinutes)
-            .displayName(QStringLiteral("缓存有效期（分钟）"))
-            .description(QStringLiteral("索引缓存超过该时长后自动刷新")));
 
     // 「关于」页：容器型 display 项，具体内容由设置控件填装。
     m_template->addCustom(QStringLiteral("About"), QStringLiteral("Content"),
@@ -134,42 +118,6 @@ void MarketStore::buildTemplate() {
         we::style::WStyle::buildTemplate(
             *m_template, QString::fromLatin1(we::Consts::Config::Style));
     }
-}
-
-void MarketStore::migrateLegacySettings() {
-    // settings.json 已存在（或从未写过 market.json）时无需迁移。
-    if (QFile::exists(m_configDir.filePath(kSettingsFile)))
-        return;
-    QFile file(m_dataDir.filePath(kLegacyConfigFile));
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return;
-    const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
-    file.close();
-    if (obj.isEmpty())
-        return;
-
-    m_config->setValue(kOwnerKey,
-                       readString(obj, QStringLiteral("owner"), kDefaultOwner));
-    m_config->setValue(kRepoKey,
-                       readString(obj, QStringLiteral("repo"), kDefaultRepo));
-    m_config->setValue(kBranchKey,
-                       readString(obj, QStringLiteral("branch"), kDefaultBranch));
-    m_config->setValue(kLocalFileKey,
-                       normalizeLocalFile(readString(obj, QStringLiteral("file"))));
-    const int minutes = obj.value(QStringLiteral("cacheMinutes")).toInt();
-    m_config->setValue(kCacheMinutesKey,
-                       minutes > 0 ? minutes : kDefaultCacheMinutes);
-    m_config->save();
-}
-
-QString MarketStore::normalizeLocalFile(const QString &path) const {
-    const QString clean = path.trimmed();
-    if (clean.isEmpty())
-        return QString();
-    const QString absolute = QDir::isRelativePath(clean)
-                                 ? m_dataDir.absoluteFilePath(clean)
-                                 : clean;
-    return QDir::cleanPath(absolute);
 }
 
 QString MarketStore::owner() const {
@@ -192,10 +140,40 @@ QString MarketStore::branch() const {
     return value.isEmpty() ? kDefaultBranch : value;
 }
 
-QString MarketStore::localFile() const {
+bool MarketStore::usesLocalFile() const {
+    return m_config ? m_config->getValue(kUseLocalFileKey).toBool() : false;
+}
+
+void MarketStore::setUseLocalFile(bool useLocal) {
     if (!m_config)
-        return QString();
-    return normalizeLocalFile(m_config->getValue(kLocalFileKey).toString());
+        return;
+    m_config->setValue(kUseLocalFileKey, useLocal);
+    m_config->save();
+}
+
+QString MarketStore::localIndexPath() const {
+    return m_dataDir.filePath(kLocalIndexFile);
+}
+
+QByteArray MarketStore::localIndex() const {
+    QFile file(localIndexPath());
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QByteArray();
+    return file.readAll();
+}
+
+bool MarketStore::saveLocalIndex(const QByteArray &data) const {
+    QSaveFile file(localIndexPath());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    file.write(data);
+    return file.commit();
+}
+
+QString MarketStore::sourceUrl() const {
+    // 「访问」指向 API 实际读取的索引 JSON 地址（GitHub raw），便于直接查看/调试。
+    const QList<QUrl> urls = indexUrls();
+    return urls.isEmpty() ? QString() : urls.first().toString();
 }
 
 void MarketStore::setSource(const QString &owner, const QString &repo,
@@ -213,33 +191,14 @@ void MarketStore::setSource(const QString &owner, const QString &repo,
     m_config->save();
 }
 
-void MarketStore::setLocalFile(const QString &path) {
-    if (!m_config)
-        return;
-    m_config->setValue(kLocalFileKey, normalizeLocalFile(path));
-    m_config->save();
-}
-
 void MarketStore::clearCache() const {
     QFile::remove(m_dataDir.filePath(kCacheFile));
 }
 
 QString MarketStore::sourceLabel() const {
     if (usesLocalFile())
-        return QStringLiteral("本地文件 %1").arg(localFile());
+        return QStringLiteral("本地索引 %1").arg(localIndexPath());
     return QStringLiteral("%1/%2@%3").arg(owner(), repo(), branch());
-}
-
-bool MarketStore::cacheFresh() const {
-    const QDateTime time = cacheTime();
-    if (!time.isValid())
-        return false;
-    // 有效期每次从 WConfig 读取，设置保存后立即生效。
-    const int minutes = m_config
-                            ? m_config->getValue(kCacheMinutesKey).toInt()
-                            : 0;
-    return time.secsTo(QDateTime::currentDateTime()) <
-           qint64(minutes > 0 ? minutes : kDefaultCacheMinutes) * 60;
 }
 
 QByteArray MarketStore::cachedIndex() const {
@@ -258,8 +217,10 @@ void MarketStore::saveIndex(const QByteArray &data) const {
     if (data.isEmpty())
         return;
     QSaveFile file(m_dataDir.filePath(kCacheFile));
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        file.write(data);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    file.write(data);
+    file.commit();
 }
 
 QList<QUrl> MarketStore::indexUrls() const {

@@ -3,8 +3,9 @@
  * @brief ClassroomToolsMarket 的配置与索引缓存。
  *
  * 市场索引由独立仓库的 GitHub Action 生成并发布到 CTMarket-Index 分支，
- * 本类只负责：读取用户配置（指向哪个仓库/分支）、拼接下载地址、缓存最近一次
- * 成功的索引、解析 index.json。网络请求由 MarketPage 负责。
+ * 本类只负责：读取用户配置（远程仓库/分支或本地索引模式）、拼接下载地址、
+ * 缓存最近一次成功的索引、读写本地索引文件、解析 index.json。网络请求由
+ * MarketPage 负责，且仅在手动刷新时发起。
  *
  * @author ClassToolsLab
  *
@@ -73,7 +74,7 @@ struct MarketIndex {
 
 class MarketStore {
 public:
-    /// @p dataDir 用于索引缓存与本地文件相对路径；@p configDir 用于保存
+    /// @p dataDir 用于索引缓存与本地索引文件；@p configDir 用于保存
     /// settings.json（为空时退回 @p dataDir）。
     MarketStore(const QString &dataDir, const QString &configDir);
     ~MarketStore();
@@ -85,22 +86,24 @@ public:
     QString owner() const;
     QString repo() const;
     QString branch() const;
-    /// 本地索引文件（配置项 localFile）。非空时优先于远程仓库，
-    /// 便于离线开发与本地测试。
-    QString localFile() const;
-    bool usesLocalFile() const { return !localFile().isEmpty(); }
+    /// 是否使用插件数据目录中的本地索引文件（配置项 useLocalFile）。
+    bool usesLocalFile() const;
+    /// 切换索引模式并写回 settings.json。
+    void setUseLocalFile(bool useLocal);
+    /// 本地索引文件固定在插件数据目录下（local_market.json）。
+    QString localIndexPath() const;
+    /// 读取/写入本地索引文件的原始内容。
+    QByteArray localIndex() const;
+    bool saveLocalIndex(const QByteArray &data) const;
+    /// 当前索引 JSON 的 API 访问地址（供“访问”按钮打开浏览器）。
+    QString sourceUrl() const;
     QString sourceLabel() const;
 
     /// 切换索引仓库源并写回 settings.json；空字段会被忽略。
     void setSource(const QString &owner, const QString &repo,
                    const QString &branch);
-    /// 设置本地索引文件并写回 settings.json；传空字符串恢复远程模式。
-    void setLocalFile(const QString &path);
     /// 删除本地索引缓存（切换源后调用，避免展示旧源数据）。
     void clearCache() const;
-
-    /// 缓存是否新鲜（未超过配置的有效期）。
-    bool cacheFresh() const;
 
     QByteArray cachedIndex() const;
     QDateTime cacheTime() const;
@@ -114,10 +117,6 @@ public:
 
 private:
     void buildTemplate();
-    /// settings.json 不存在而旧 market.json 存在时，把旧配置迁移进 WConfig。
-    void migrateLegacySettings();
-    /// 相对路径按数据目录转为绝对路径，读写两边保持一致。
-    QString normalizeLocalFile(const QString &path) const;
 
     QDir m_dataDir;
     QDir m_configDir;
