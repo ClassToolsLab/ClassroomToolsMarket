@@ -29,6 +29,7 @@
 #include "WECore/def/wedef.h"
 #include "WECore/plugin/wplugin.h"
 #include "WECore/plugin/wplugindata.h"
+#include "WECore/widget/whelp.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -146,9 +147,57 @@ MarketPage::MarketPage(const QString &dataDir, const QString &configDir,
     root->setContentsMargins(32, 28, 32, 28);
     root->setSpacing(10);
 
+    auto *titleRow = new QHBoxLayout;
     m_title = new QLabel(QStringLiteral("课堂工具市场"), this);
     m_title->setObjectName(QStringLiteral("marketTitle"));
-    root->addWidget(m_title);
+    titleRow->addWidget(m_title);
+    titleRow->addStretch(1);
+    auto *helpButton = new QPushButton(QStringLiteral("帮助"), this);
+    helpButton->setObjectName(QStringLiteral("marketRefresh"));
+    helpButton->setToolTip(QStringLiteral("查看课堂工具市场使用说明"));
+    helpButton->setCursor(Qt::PointingHandCursor);
+    titleRow->addWidget(helpButton);
+    root->addLayout(titleRow);
+    connect(helpButton, &QPushButton::clicked, this, [this]() {
+        QList<WHelp::Page> pages;
+        WHelp::Page intro;
+        intro.title = QStringLiteral("关于简介");
+        intro.html = QStringLiteral(R"(
+            <h2>关于课堂工具市场</h2>
+            <p>课堂工具市场聚合 GitHub topic <code>class-toolkit</code> 下的课堂工具，统一展示名称、简介与来源，并可跳转到对应仓库。</p>
+            <h3>适用场景</h3>
+            <ul>
+              <li>发现并浏览可用的课堂工具，快速了解其简介与源码仓库。</li>
+              <li>在学校网络不稳定或离线时，使用本地索引继续浏览工具列表。</li>
+            </ul>
+            <h3>主要功能</h3>
+            <ul>
+              <li>按名称、描述、语言、标签等实时搜索筛选。</li>
+              <li>切换索引仓库（owner / 仓库 / 数据分支），手动刷新最新索引。</li>
+              <li>本地索引支持导入、导出与直接编辑 JSON。</li>
+              <li>双击工具卡片在浏览器中打开对应 GitHub 仓库。</li>
+            </ul>
+        )");
+        pages.append(intro);
+        WHelp::Page quick;
+        quick.title = QStringLiteral("快速入门");
+        quick.html = QStringLiteral(R"(
+            <h2>快速入门</h2>
+            <p>第一次使用建议按下面的顺序操作：</p>
+            <ol>
+              <li><b>选择仓库源</b>：在工具栏第一行确认「仓库源」（owner / 仓库 / 数据分支）；如需离线使用，可在仓库源中启用本地文件。</li>
+              <li><b>刷新索引</b>：点击「刷新」手动获取最新索引；程序不会自动拉取索引，也不设置超时，需要更新时请手动点击。</li>
+              <li><b>搜索与浏览</b>：在搜索框输入关键词实时筛选列表；双击列表中的工具卡片即可在浏览器中打开其 GitHub 仓库页面。</li>
+              <li><b>本地索引操作</b>：第二行「导入 JSON」可导入本地索引并切换到本地模式；「导出 JSON」可另存当前本地索引；「编辑 JSON」可直接修改本地索引内容；「访问」会在浏览器打开当前索引 JSON 的 API 访问网址。</li>
+            </ol>
+            <h3>提示</h3>
+            <ul>
+              <li>本地索引同样通过「刷新」重新读取，便于离线使用或本地测试。</li>
+            </ul>
+        )");
+        pages.append(quick);
+        WHelp::showDialog(this, QStringLiteral("课堂工具市场帮助"), pages);
+    });
 
     m_subtitle = new QLabel(this);
     m_subtitle->setObjectName(QStringLiteral("marketSubtitle"));
